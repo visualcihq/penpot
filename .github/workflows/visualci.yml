@@ -1,0 +1,63 @@
+# Runs the Design System visual specs (Playwright project `ds`,
+# frontend/playwright/ui/visual-specs) on every push and pull request and
+# sends what they capture to VisualCI, which compares each screenshot with the
+# approved one and shows the before/after for review. The specs run with
+# --update-snapshots=all, so no screenshots need to be committed.
+name: VisualCI
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: penpotapp/devenv:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      # The same bundle tests-e2e.yml builds for the integration tests.
+      - name: Build the frontend bundle
+        working-directory: ./frontend
+        run: ./scripts/build
+
+      - name: Install Playwright Chromium
+        working-directory: ./frontend
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Take the screenshots
+        working-directory: ./frontend
+        env:
+          CI: "true"
+        # A failing spec only loses its own screenshots, so carry on.
+        run: |
+          pnpm exec playwright test --project ds --workers=2 \
+            --update-snapshots=all --reporter=list > ../ds-run.log 2>&1 || true
+          tail -n 40 ../ds-run.log
+
+      - name: Arrange them for VisualCI
+        run: node visualci/collect.mjs frontend/playwright/ui/visual-specs visualci-out
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ds-run-log
+          path: ds-run.log
+          retention-days: 7
+
+      - uses: DocSpring/visualci/clients/github-action@v0.2.32
+        with:
+          token: ${{ secrets.VISUALCI_TOKEN }}
+          upload: visualci-out
